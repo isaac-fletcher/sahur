@@ -1,0 +1,31 @@
+[workspace]
+members = [".", "sahur-dll"]
+resolver = "2"
+
+[package]
+name = "sahur"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "sahur"
+path = "src/lib.rs"
+
+[[bin]]
+name = "sahur"
+path = "src/main.rs"
+[features]
+# `debug` enables the dlog() telemetry log at C:\Windows\Temp\sahur.log.
+# Build without it (--no-default-features) for a silent payload that writes
+# no log file. Call sites are unchanged; the body is simply not compiled.
+default = ["debug"]
+debug = []
+
+
+# no dependencies: raw Win32/GDI+/waveOut FFI, like timeprov
+
+[profile.release]
+opt-level = 2
+lto = true
+panic = "abort"
+strip = true

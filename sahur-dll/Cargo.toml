@@ -1,0 +1,17 @@
+[package]
+name = "sahur-dll"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "sahur_dll"
+crate-type = ["cdylib"]
+
+[dependencies]
+sahur = { path = ".." }
+
+[profile.release]
+opt-level = 2
+lto = true
+panic = "abort"
+strip = true
