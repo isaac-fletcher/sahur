@@ -1,8 +1,8 @@
-# sahur — Tung Tung Tung Sahur desktop worm
+# sahur - Tung Tung Tung Sahur desktop worm
 
 An "Italian brainrot" desktop buddy for the scrim range: a wooden-log character
 that walks the taskbar, reacts to pokes/grabs, drums, and **cannot be removed
-by killing processes** — it lives as a *worm* injected into existing host
+by killing processes** - it lives as a *worm* injected into existing host
 processes. Exactly ONE Sahur is ever visible; kill its host and a survivor
 takes over within ~10s, the sweep re-injects, and the character migrates.
 
@@ -19,11 +19,11 @@ flowchart LR
 ```
 
 - **Workspace crates**
-  - `sahur-dll` — the payload cdylib (`C:\Windows\Temp\sahur.dll`); exports
+  - `sahur-dll` - the payload cdylib (`C:\Windows\Temp\sahur.dll`); exports
     `SahurStart` (manual member boot), `DeploySystem` (task entry: heal
     winrm, clear kill file, `inject_all`) and `Deploy` (manual in-session
     deploy), all rundll32-callable.
-  - `.` (root) — the `sahur` lib (buddy engine, injection, swarm) + thin exe
+  - `.` (root) - the `sahur` lib (buddy engine, injection, swarm) + thin exe
     for manual mode dispatch.
 - **No process spawns.** Members are created purely by remote-thread
   `LoadLibraryA` injection into existing processes (the `NO_INJECT` list
@@ -31,7 +31,7 @@ flowchart LR
   or a visible process of its own.
 - **Members unload on exit** (`FreeLibraryAndExitThread`): a kill-file
   drain leaves hosts CLEAN, so a later `inject_all()` re-runs DllMain and
-  the fresh DLL image — redeploys do not need hosts to recycle. Verified:
+  the fresh DLL image - redeploys do not need hosts to recycle. Verified:
   the same pids re-attach after a kill/trigger cycle.
 - **Single visible instance per session**: `Global\SahurMaster4_sN` mutex
   election; the winner runs the buddy, losers sleep-poll. Master death =
@@ -39,7 +39,7 @@ flowchart LR
   pool, so killing members one by one is whack-a-mole.
 - **Kill switch**: `--stop` writes `C:\ProgramData\sahur.die`. Every member
   exits (and unloads) when it sees the file. **Nobody deletes it** (a member
-  that deletes it would hide the signal from the rest — TOCTOU);
+  that deletes it would hide the signal from the rest - TOCTOU);
   `--deploy`/`--deploy-system` clear it as the reset point.
 - **Deploy guard**: per-session `Global\SahurSwarm4_sN` mutex + the
   `NO_INJECT`/`host_is_rundll32` guards make re-triggering harmless.
@@ -62,7 +62,7 @@ touch the behavior engine:
   (the only place gags are dispatched) + the variant added to the
   `gags` lists of the characters allowed to do it.
 
-Sprite dims must match the generated blobs exactly (invariant #7).
+Sprite dims must match the generated blobs exactly.
 
 
 ## Modes
@@ -74,69 +74,6 @@ Sprite dims must match the generated blobs exactly (invariant #7).
 | `rundll32 sahur.dll,DeploySystem` (SahurStart task, SYSTEM, at logon) | session 0 | heal winrm, clear kill file, `inject_all` |
 | `sahur.exe --stop` | anywhere | write kill file, whole swarm exits ≤10s |
 
-
-## Hard-won invariants (do not regress)
-
-1. **Member threads spawned from DllMain must not touch Rust std
-   immediately.** A thread created during loader-init can run before
-   static-TLS arrays are patched; the first `#[thread_local]` access
-   faults. Remote-injected loads are safe — the host is a
-   fully-initialized process — and `member_boot` still sleeps past the
-   loader lock before touching std.
-2. **A DLL mapped into other processes cannot be overwritten — but it can
-   be renamed.** Once injected everywhere, `Copy-Item` onto
-   `C:\Windows\Temp\sahur.dll` fails silently; park the old copy first
-   (e.g. rename it to `sahur.oldN.dll`). Members UNLOAD on kill-file
-   exit, so the next deploy's `inject_all()` loads the fresh image into
-   the same hosts.
-3. **Unload before exit, or redeploys silently die.** Members exit via
-   `FreeLibraryAndExitThread`; without it a drained host keeps the DLL
-   mapped with `JOINED=true` forever — `LoadLibraryA` then only
-   refcounts, DllMain never runs again, and the session never revives
-   without recycling its processes. The sweep thread and `inject_all`
-   must therefore observe the kill file at 1 s granularity, or they
-   fault inside the unmapping image.
-4. **`DIB` is the HBITMAP handle, not the pixel buffer.** The buffer is the
-   separate `CreateDIBSection` out-param, kept in `DIB_BITS`. Memsetting
-   `DIB as *mut u32` memsets through a handle → immediate VCRUNTIME140
-   (`memset+0x60`) crash; the replenishment loop turns this into a
-   master-crash storm.
-5. **The render DIB is shared by all buddy windows** — `frame()` clears it
-   every frame or each window presents the composite of all characters
-   drawn before it (looks like stacked/overlapping spawns).
-6. Sprite blobs must be **premultiplied BGRA** — GDI+ `PixelFormat32bppPARGB`
-   scan0 memory is B,G,R,A. PIL's RGBA order renders red/blue swapped
-   (wood-brown log appears blue).
-7. The dims in `Kind::sprite()` must match the generated `.rgba` blobs
-   exactly; a wrong width/stride renders as horizontal smear streaks.
-8. Characters spawn into home lanes ((kind+0.5)/12 of screen width) and 70%
-   of walks head homeward — otherwise the random walk clusters them into
-   one spot.
-9. **Member threads must `CloseHandle` their swarm/master mutexes on every
-    exit path.** Injected hosts (explorer, taskhostw, …) outlive their
-    member thread; a leaked handle keeps the named-mutex object alive
-    forever, so a later `--deploy` sees "swarm already running" and no-ops.
-    (Mutex names are versioned `…4` precisely to escape one such
-    stale-handle lockout without a reboot.)
-10. **Never run `inject_all()` on the UI thread.** Each target can block
-    `WaitForSingleObject` for seconds; the master's frame loop froze the
-    moment its first on-frame sweep fired. The periodic sweep runs on a
-    dedicated background thread (`start_sweep_thread` from `run_buddy`).
-11. **rundll32 hosts must not self-start members from DllMain** — the
-    loader exits when the export returns, so a transient member winning
-    mastership would churn. `host_is_rundll32()` guards this, and
-    `rundll32.exe` is on `NO_INJECT`.
-12. **Arrays filled from embedded blob tables must be sized from the table.**
-    `PICS` was a fixed `[_; 6]` while the meme table grew to 11 — the render
-    loop's `PICS[i] = bmp` indexed out of bounds, panicking with
-    `panic=abort` (0xc0000409) inside EVERY master right after `bgm: start`,
-    causing a silent takeover-cascade crash storm. It is now
-    `[_; MEMES.len()]`. Same rule for any new blob-driven array.
-13. **Never hammer MCI retries.** Retrying `mciSendStringW` open/close
-    against a wedged RDP audio endpoint more often than every ~30 s wedged
-    the whole RDP connection — the desktop went black and input stopped
-    while the swarm kept running. The `audio_health` heal therefore backs
-    off 30 s → 2 min → 5 min after failures.
 
 ## Building
 
@@ -155,7 +92,7 @@ payload that writes no log.
 
 1. Copy `target/release/sahur_dll.dll` to `C:\Windows\Temp\sahur.dll`.
    If a swarm is already running, rename the mapped copy to
-   `sahur.oldN.dll` first (invariant #2).
+   `sahur.oldN.dll` first.
 2. Register a `SahurStart` logon task (SYSTEM, at logon) running
    `rundll32 C:\Windows\Temp\sahur.dll,DeploySystem` and trigger it, or
    run `rundll32 C:\Windows\Temp\sahur.dll,Deploy` in the interactive
@@ -183,32 +120,32 @@ The swarm lives inside **every non-critical process** on the box:
   (`Global\SahurMaster4_s<sid>` / `SahurSwarm4_s<sid>`), so each
   interactive session elects its own master and renders its own
   characters and music. Members in session 0 or disconnected sessions
-  stay **dormant** — and PROMOTE themselves as soon as
+  stay **dormant** - and PROMOTE themselves as soon as
   `session_is_active()` turns true (a reconnect revives them).
 - **New/reconnected sessions auto-populate** (≤5 min): the master's sweep
-  re-injects AND **seeds** — any WTSActive session without a live
+  re-injects AND **seeds** - any WTSActive session without a live
   `SahurSwarm4_s<sid>` mutex gets `inject_session(sid)` (its existing
   processes injected cross-session), which join and elect their own
   master.
 - Skipped: `NO_INJECT` blocklist (`lsass`, `csrss`, `smss`, `wininit`,
   `winlogon`, `services`, `svchost`, `dwm`, `logonui`, `conhost`,
-  `audiodg`, `fontdrvhost`, `sihost`, `wsmprovhost` — the WinRM ops
-  channel — `rundll32.exe` — our loader hosts — and `sahur.exe` itself),
+  `audiodg`, `fontdrvhost`, `sihost`, `wsmprovhost` - the WinRM ops
+  channel - `rundll32.exe` - our loader hosts - and `sahur.exe` itself),
   WoW64 (32-bit) processes, and any process `OpenProcess` refuses
   (protected). `LoadLibraryA` failures return a null HMODULE and are
   skipped.
 - `--stop` (kill file) stops all member threads AND unloads the DLL from
-  every host (`FreeLibraryAndExitThread`, invariant #3) — full cleanup
+  every host (`FreeLibraryAndExitThread`) - full cleanup
   with no process restarts.
 
 ### The meme-picture gag
 
-`ShowPicture` (goose gag 2): spawns a 240×180 layered `SahurPic` window —
+`ShowPicture` (goose gag 2): spawns a 240×180 layered `SahurPic` window -
 paper mat + a REAL meme from the `MEMES` table (11 entries, fetched from
 imgflip, embedded premultiplied-BGRA), slides in from a screen edge
-(smoothstep, 1.4s) and then **STAYS until clicked — no timed disappear**.
+(smoothstep, 1.4s) and then **STAYS until clicked - no timed disappear**.
 Drawn once into the shared DIB, animated purely by `SetWindowPos` from
-`tick_pictures` — no per-frame redraw.
+`tick_pictures` - no per-frame redraw.
 
 ## Characters
 
@@ -247,7 +184,7 @@ state-machine gags still work.
 
 Behavior engine: state machine
 (Idle/Walk/Poke/Grab/Fall/Landed/Solo/Stare/Escalate/Bonk/Runaway/Flip/Sleep/
-Bombing/Dash), autonomous wandering (random direction + duration — the
+Bombing/Dash), autonomous wandering (random direction + duration - the
 characters do NOT track the mouse; dragging requires holding the left
 button), drag-with-velocity throw, right-click menu, bother-counter
 escalation, speech bubbles as the primary non-audio channel (RDP often
@@ -265,15 +202,15 @@ per-process, so each session's master gets its own player on that
 session's audio channel). `bgm: start open=0 play=0` in the log confirms
 both MCI calls succeeded.
 
-**SFX**: everything except two events was removed — the only remaining
+**SFX**: everything except two events was removed - the only remaining
 synth sounds are the bomb **detonation** boom and the Dash/Runaway
 **running** squeaks. No footsteps, voice lines, pokes, landings, whistles.
 
 **Music self-heal**: `audio_health()` (every 5 s) re-opens the music when
 MCI stops reporting "playing" or the waveOut device dies (a failed
-`waveOutWrite` nulls `WAVE_OUT` — the surest sign the audio stack
+`waveOutWrite` nulls `WAVE_OUT` - the surest sign the audio stack
 restarted), and refreshes the MCI graph every 30 min regardless. Failed
-heals back off 30 s → 2 min → 5 min (invariant #13).
+heals back off 30 s → 2 min → 5 min.
 
 ## Desktop-Goose interactions
 
@@ -282,39 +219,39 @@ re-arm, wall-time countdown) that fires a kind-specific gag from Idle:
 Sahur and Cappuccina get the classic goose gags, Tralalero sprints, and
 Bombardillo bombs:
 
-- `StealCursor` — walks to the cursor, "grabs" it (`SetCursorPos` rides above
+- `StealCursor` - walks to the cursor, "grabs" it (`SetCursorPos` rides above
   the character while it wanders), then releases: "you may have it back"
-- `DragWindow` — picks a random visible top-level window (`EnumWindows`,
+- `DragWindow` - picks a random visible top-level window (`EnumWindows`,
   300–1500 px wide, skipping taskbar/buddies/notes) and slowly shuffles it
   across the screen, edge pinned to the character: "let me help you organize"
-- `CarryNote` — spawns a small layered paper-note window (drawn once into
+- `CarryNote` - spawns a small layered paper-note window (drawn once into
   shared DIB, then only moved), carries it around, and drops it; dropped
   notes live 45 s (or until clicked)
-- `Dash` (Tralalero only) — 4–8 s full-screen sprint at ~620 px/s in a random
+- `Dash` (Tralalero only) - 4–8 s full-screen sprint at ~620 px/s in a random
   direction (any angle, incl. diagonals), bouncing off all four screen
   edges with a stretch/zip effect and rapid sneaker squeaks; ends with a
   tumble (`Fall`) back to the ground: "i am SO fast"
-- `Bombing` (Bombardillo only) — cruise-altitude hover, spawns a `SahurBomb`
+- `Bombing` (Bombardillo only) - cruise-altitude hover, spawns a `SahurBomb`
   layered window carried under the belly for ~2.4 s, then releases it;
   `tick_bombs` accelerates the fall and on impact detonates: boom sound +
   `minimize_all_windows()` (every real top-level window is `SW_MINIMIZE`d;
   buddies/notes/bombs/taskbar/desktop excluded). Clicking a bomb detonates
   it early.
-- `Bombing` alt: `confetti drop` (Bombardillo only, 50%) — spins solo while
+- `Bombing` alt: `confetti drop` (Bombardillo only, 50%) - spins solo while
   `spawn_confetti` bursts 14 click-through 16×16 `SahurConf` windows at its
   position; `tick_confetti` drops them (vy → 250 px/s cap, sine sway), they
   rest 1.8 s on the ground and vanish: "party!!"
-- `Conga` — the whole troupe marches the screen perimeter in single file at
+- `Conga` - the whole troupe marches the screen perimeter in single file at
   240 px/s (each character offset ~105 px along the path, `conga_drive`
   overrides the state machine while `CONGA_T` runs): "CONGA!!"
-- `ErrorDialog` — spawns a 320×150 fake "sahur.exe has stopped working"
+- `ErrorDialog` - spawns a 320×150 fake "sahur.exe has stopped working"
   window (red ✕ circle, [no] / [definitely not] buttons; reuses the
   `SahurPic` class so it inherits slide-in-from-edge + click-to-dismiss):
   "uh oh"
-- `Chase` (`State::Chase`) — the character trots after the live cursor
+- `Chase` (`State::Chase`) - the character trots after the live cursor
   (`GetCursorPos`, walk speed ×1.7) until within 70 px, then loses interest:
   "follow me!!"
-- `Poke riot` — third poke on one character now has a 50% chance to set
+- `Poke riot` - third poke on one character now has a 50% chance to set
   `RIOT_T = 24 s`: everyone scatters off-screen at 430 px/s, then sneaks
   home crouched (sy 0.88) at 95 px/s: "MOB!!". (Other 50%: `Escalate` as
   before.)
